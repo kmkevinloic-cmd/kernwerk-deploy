@@ -1,0 +1,15 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { @apply antialiased; }
+  body { @apply bg-stone-950 text-stone-100; }
+  * { @apply border-stone-800; }
+}
+
+@layer utilities {
+  .text-copper { color: #C4711A; }
+  .bg-copper { background-color: #C4711A; }
+  .border-copper { border-color: #C4711A; }
+}

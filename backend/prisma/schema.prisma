@@ -1,0 +1,294 @@
+// Kernwerk Deploy — Postgres schema via Prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ── Teams ────────────────────────────────────────────────────────────────────
+
+model Team {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users       TeamMember[]
+  devices     Device[]
+  artifacts   Artifact[]
+  deployments Deployment[]
+  groups      DeviceGroup[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  teams       TeamMember[]
+  approvals   DeploymentApproval[]
+  deployments Deployment[]
+}
+
+model TeamMember {
+  id     String   @id @default(cuid())
+  role   TeamRole @default(MEMBER)
+  joinedAt DateTime @default(now())
+
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  teamId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId String
+
+  @@unique([teamId, userId])
+}
+
+enum TeamRole {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+
+// ── Devices ──────────────────────────────────────────────────────────────────
+
+model Device {
+  id           String       @id @default(cuid())
+  name         String
+  hardwareType HardwareType
+  serial       String?
+  description  String?
+  tags         String[]
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  // Current state
+  status          DeviceStatus @default(UNKNOWN)
+  currentVersion  String?
+  lastHeartbeatAt DateTime?
+  lastSeenIp      String?
+
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  teamId String
+
+  groups             DeviceGroupMember[]
+  deploymentTargets  DeploymentTarget[]
+  events             DeviceEvent[]
+
+  @@unique([teamId, serial])
+}
+
+enum HardwareType {
+  JETSON_ORIN_NX
+  JETSON_NANO
+  STM32
+  FPGA_XILINX
+  FPGA_INTEL
+  RASPBERRY_PI
+  CUSTOM_MCU
+  GENERIC_LINUX
+}
+
+enum DeviceStatus {
+  ONLINE
+  OFFLINE
+  DEPLOYING
+  ERROR
+  UNKNOWN
+}
+
+model DeviceGroup {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  teamId String
+
+  members     DeviceGroupMember[]
+  deployments Deployment[]
+
+  @@unique([teamId, name])
+}
+
+model DeviceGroupMember {
+  device    Device      @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  deviceId  String
+  group     DeviceGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  groupId   String
+  addedAt   DateTime    @default(now())
+
+  @@id([deviceId, groupId])
+}
+
+// ── Artifacts ────────────────────────────────────────────────────────────────
+
+model Artifact {
+  id          String       @id @default(cuid())
+  name        String
+  version     String
+  hardwareType HardwareType
+  description String?
+  sizeBytes   Int
+  sha256      String
+  storageKey  String       // path in object storage or local FS
+  createdAt   DateTime     @default(now())
+
+  uploadedBy   User   @relation(fields: [uploadedById], references: [id])
+  uploadedById String
+
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  teamId String
+
+  deployments Deployment[]
+
+  @@unique([teamId, hardwareType, version])
+}
+
+// ── Deployments ──────────────────────────────────────────────────────────────
+
+model Deployment {
+  id          String           @id @default(cuid())
+  name        String
+  strategy    DeployStrategy   @default(ALL_AT_ONCE)
+  status      DeploymentStatus @default(PENDING)
+  rolloutPct  Int              @default(100) // for staged rollouts
+  createdAt   DateTime         @default(now())
+  startedAt   DateTime?
+  completedAt DateTime?
+  notes       String?
+
+  // Target: either a group or individual devices
+  group    DeviceGroup? @relation(fields: [groupId], references: [id])
+  groupId  String?
+
+  artifact   Artifact @relation(fields: [artifactId], references: [id])
+  artifactId String
+
+  team         Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  teamId       String
+  createdBy    User   @relation(fields: [createdById], references: [id])
+  createdById  String
+
+  targets   DeploymentTarget[]
+  approvals DeploymentApproval[]
+  events    DeploymentEvent[]
+}
+
+enum DeployStrategy {
+  ALL_AT_ONCE
+  STAGED        // rolloutPct controls batch size
+  ONE_BY_ONE
+}
+
+enum DeploymentStatus {
+  PENDING
+  AWAITING_APPROVAL
+  IN_PROGRESS
+  COMPLETED
+  PARTIALLY_COMPLETED
+  FAILED
+  ROLLED_BACK
+  CANCELLED
+}
+
+model DeploymentTarget {
+  id     String               @id @default(cuid())
+  status DeploymentTargetStatus @default(PENDING)
+  startedAt   DateTime?
+  completedAt DateTime?
+  errorMessage String?
+
+  deployment   Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  deploymentId String
+  device       Device     @relation(fields: [deviceId], references: [id])
+  deviceId     String
+
+  @@unique([deploymentId, deviceId])
+}
+
+enum DeploymentTargetStatus {
+  PENDING
+  IN_PROGRESS
+  SUCCESS
+  FAILED
+  SKIPPED
+  ROLLED_BACK
+}
+
+model DeploymentApproval {
+  id        String         @id @default(cuid())
+  decision  ApprovalDecision
+  comment   String?
+  decidedAt DateTime       @default(now())
+
+  deployment   Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  deploymentId String
+  decidedBy    User       @relation(fields: [decidedById], references: [id])
+  decidedById  String
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+}
+
+// ── Event logs ───────────────────────────────────────────────────────────────
+
+model DeviceEvent {
+  id        String          @id @default(cuid())
+  type      DeviceEventType
+  message   String
+  metadata  Json?
+  createdAt DateTime        @default(now())
+
+  device   Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  deviceId String
+}
+
+enum DeviceEventType {
+  HEARTBEAT
+  VERSION_CHANGE
+  STATUS_CHANGE
+  ERROR
+  DEPLOY_START
+  DEPLOY_SUCCESS
+  DEPLOY_FAILURE
+  ROLLBACK
+}
+
+model DeploymentEvent {
+  id        String              @id @default(cuid())
+  type      DeploymentEventType
+  message   String
+  metadata  Json?
+  createdAt DateTime            @default(now())
+
+  deployment   Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+  deploymentId String
+}
+
+enum DeploymentEventType {
+  CREATED
+  APPROVAL_REQUESTED
+  APPROVED
+  REJECTED
+  STARTED
+  TARGET_STARTED
+  TARGET_SUCCEEDED
+  TARGET_FAILED
+  COMPLETED
+  FAILED
+  ROLLBACK_STARTED
+  ROLLBACK_COMPLETED
+  CANCELLED
+}
